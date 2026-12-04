@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="mark" aria-hidden="true"></div>
+    <div>
+      <h1>Token Launch Radar</h1>
+      <p class="sub">Protocols that record no token yet, ranked by implied launch value</p>
+    </div>
+  </div>
+  <div class="stats" id="stats"></div>
+</header>
+
+<main>
+  <section class="panel model" id="modelPanel">
+    <div class="panel-head">
+      <h2>How the value is derived</h2>
+      <span class="badge">snapshot figures only — no hardcoded list</span>
+    </div>
+    <p class="formula">implied value = TVL &times; category peer multiple &times; growth factor &times; maturity factor &times; reach factor</p>
+    <div class="model-grid">
+      <div>
+        <h3>Peer multiples (mcap / TVL of tokenized protocols in this snapshot)</h3>
+        <div class="mult-wrap"><table class="mult" id="multTable"></table></div>
+        <p class="note" id="multNote"></p>
+      </div>
+      <div>
+        <h3>The three factors</h3>
+        <ul class="factors">
+          <li><b>Growth</b> — from the 7-day TVL change: 1 + clamp(change, −30%, +60%) / 200, so a +20% week lifts value by a tenth. Unreported change counts as 1.00.</li>
+          <li><b>Maturity</b> — demand proven while recording no token: 0.85 + 0.30 × (1 − e<sup>−age/2y</sup>), from the day DefiLlama began tracking the protocol.</li>
+          <li><b>Reach</b> — +2% per extra chain, capped at +10%: a launch reaches more wallets when the protocol already lives on several chains.</li>
+        </ul>
+        <p class="note">Board scope: every protocol recording no token (no gecko id, no symbol) with TVL at or above $5M, minus wrapped, staked and bridged products of tokens that already trade — product categories, version-marked names, and exchange-prefixed names are excluded. The house watchlist is a floor, never the ceiling: this board ranks well beyond it.</p>
+        <p class="note warn">Implied value is this radar's claim about what a token would be worth if the record stayed as it is. It is not a prediction that a token will launch, and no airdrop is promised. “Records no token” is DefiLlama's record, not proof that none exists.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel board-panel">
+    <div class="panel-head">
+      <h2>The board</h2>
+      <span class="badge" id="boardCount"></span>
+    </div>
+    <div class="controls">
+      <label class="ctl grow"><span>Search</span><input id="q" type="search" placeholder="Protocol name or slug"></label>
+      <label class="ctl"><span>Category</span><select id="cat"></select></label>
+      <label class="ctl"><span>Chain</span><select id="chain"></select></label>
+      <label class="ctl"><span>Sort by</span>
+        <select id="sort">
+          <option value="rank">Rank (implied value)</option>
+          <option value="value">Implied value</option>
+          <option value="tvl">TVL</option>
+          <option value="growth">7-day growth</option>
+          <option value="age">Age (oldest first)</option>
+        </select>
+      </label>
+      <label class="ctl check"><input id="wl" type="checkbox"><span>Watchlist only</span></label>
+      <button id="reset" type="button">Reset</button>
+    </div>
+    <p class="active-note" id="activeNote"></p>
+    <div class="table-wrap">
+      <table class="board" id="boardTable">
+        <thead><tr>
+          <th class="num">#</th><th>Protocol</th><th class="num">Implied value</th><th class="num">TVL</th>
+          <th class="num">7d</th><th class="num">Multiple</th><th class="num">Age</th><th>Farm cost</th>
+        </tr></thead>
+        <tbody id="boardBody"></tbody>
+      </table>
+    </div>
+    <p class="note">Click any row for its detail view: model breakdown, nearest tokenized peers, and the full farm plan with cost and time.</p>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Already launched — the peer set</h2>
+      <span class="badge">tokenized protocols never appear on the board</span>
+    </div>
+    <p class="note">These protocols already trade a token, so the radar sets them aside. Their market-cap/TVL ratios are the raw material for the category multiples above; the largest are listed here so the separation between “already launched” and “still to come” is visible.</p>
+    <div class="table-wrap"><table class="board peers" id="peerTable"></table></div>
+  </section>
+
+  <footer>
+    <p id="footNote"></p>
+  </footer>
+</main>
+
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <button class="close" id="drawerClose" type="button" aria-label="Close detail">×</button>
+  <div id="drawerBody"></div>
+</aside>
+<div class="scrim" id="scrim"></div>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
