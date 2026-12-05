@@ -1,104 +1,90 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
-<link rel="stylesheet" href="app.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Token Launch Radar — the pre-token watch desk</title>
+  <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="top">
-  <div class="brand">
-    <div class="mark" aria-hidden="true"></div>
-    <div>
-      <h1>Token Launch Radar</h1>
-      <p class="sub">Protocols that record no token yet, ranked by implied launch value</p>
+  <header class="top">
+    <div class="shell masthead">
+      <a href="#board" class="brand"><span class="mark" aria-hidden="true"></span> FIELDNOTES <span class="brand-divider">/</span> <span class="muted">RESEARCH DESK</span></a>
+      <nav aria-label="Page sections"><a href="#board">Ranked board</a><a href="#model">Methodology</a><a href="#launched">Already launched <span aria-hidden="true">↗</span></a></nav>
     </div>
-  </div>
-  <div class="stats" id="stats"></div>
-</header>
-
-<main>
-  <section class="panel model" id="modelPanel">
-    <div class="panel-head">
-      <h2>How the value is derived</h2>
-      <span class="badge">snapshot figures only — no hardcoded list</span>
-    </div>
-    <p class="formula">implied value = TVL &times; category peer multiple &times; growth factor &times; maturity factor &times; reach factor</p>
-    <div class="model-grid">
+  </header>
+  <main class="shell">
+    <section class="hero" aria-labelledby="pageTitle">
       <div>
-        <h3>Peer multiples (mcap / TVL of tokenized protocols in this snapshot)</h3>
-        <div class="mult-wrap"><table class="mult" id="multTable"></table></div>
-        <p class="note" id="multNote"></p>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span> TOKEN RADAR / SEALED EDITION</p>
+        <h1 id="pageTitle">Token Launch Radar</h1>
+        <p class="subtitle">Protocols that record no token on DefiLlama, ranked by hypothetical launch value.</p>
       </div>
-      <div>
-        <h3>The three factors</h3>
-        <ul class="factors">
-          <li><b>Growth</b> — from the 7-day TVL change: 1 + clamp(change, −30%, +60%) / 200, so a +20% week lifts value by a tenth. Unreported change counts as 1.00.</li>
-          <li><b>Maturity</b> — demand proven while recording no token: 0.85 + 0.30 × (1 − e<sup>−age/2y</sup>), from the day DefiLlama began tracking the protocol.</li>
-          <li><b>Reach</b> — +2% per extra chain, capped at +10%: a launch reaches more wallets when the protocol already lives on several chains.</li>
-        </ul>
-        <p class="note">Board scope: every protocol recording no token (no gecko id, no symbol) with TVL at or above $5M, minus wrapped, staked and bridged products of tokens that already trade — product categories, version-marked names, and exchange-prefixed names are excluded. The house watchlist is a floor, never the ceiling: this board ranks well beyond it.</p>
-        <p class="note warn">Implied value is this radar's claim about what a token would be worth if the record stayed as it is. It is not a prediction that a token will launch, and no airdrop is promised. “Records no token” is DefiLlama's record, not proof that none exists.</p>
+      <aside class="edition" aria-label="Snapshot provenance"><span class="scope" aria-hidden="true"></span><div><span class="eyebrow">DEFILLAMA SNAPSHOT</span><strong id="snapshotDate"></strong><span>Frozen data · Not a launch forecast</span></div></aside>
+    </section>
+    <section id="stats" class="stats" aria-label="Snapshot at a glance"></section>
+    <section class="movers" aria-labelledby="moversTitle">
+      <div><h2 id="moversTitle">Top movers</h2><p>Board-wide · 7-day TVL gains</p></div>
+      <div id="moverCards" class="mover-cards"></div>
+    </section>
+    <section class="panel board-panel" id="board" aria-labelledby="boardTitle">
+      <div class="board-heading">
+        <div><p class="eyebrow">01 / RECORDS NO TOKEN</p><h2 id="boardTitle">Ranked board</h2></div>
+        <a class="text-link" href="#model">How values are modeled <span aria-hidden="true">↗</span></a>
       </div>
-    </div>
-  </section>
-
-  <section class="panel board-panel">
-    <div class="panel-head">
-      <h2>The board</h2>
-      <span class="badge" id="boardCount"></span>
-    </div>
-    <div class="controls">
-      <label class="ctl grow"><span>Search</span><input id="q" type="search" placeholder="Protocol name or slug"></label>
-      <label class="ctl"><span>Category</span><select id="cat"></select></label>
-      <label class="ctl"><span>Chain</span><select id="chain"></select></label>
-      <label class="ctl"><span>Sort by</span>
-        <select id="sort">
-          <option value="rank">Rank (implied value)</option>
-          <option value="value">Implied value</option>
-          <option value="tvl">TVL</option>
-          <option value="growth">7-day growth</option>
-          <option value="age">Age (oldest first)</option>
-        </select>
-      </label>
-      <label class="ctl check"><input id="wl" type="checkbox"><span>Watchlist only</span></label>
-      <button id="reset" type="button">Reset</button>
-    </div>
-    <p class="active-note" id="activeNote"></p>
-    <div class="table-wrap">
-      <table class="board" id="boardTable">
-        <thead><tr>
-          <th class="num">#</th><th>Protocol</th><th class="num">Implied value</th><th class="num">TVL</th>
-          <th class="num">7d</th><th class="num">Multiple</th><th class="num">Age</th><th>Farm cost</th>
-        </tr></thead>
-        <tbody id="boardBody"></tbody>
-      </table>
-    </div>
-    <p class="note">Click any row for its detail view: model breakdown, nearest tokenized peers, and the full farm plan with cost and time.</p>
-  </section>
-
-  <section class="panel">
-    <div class="panel-head">
-      <h2>Already launched — the peer set</h2>
-      <span class="badge">tokenized protocols never appear on the board</span>
-    </div>
-    <p class="note">These protocols already trade a token, so the radar sets them aside. Their market-cap/TVL ratios are the raw material for the category multiples above; the largest are listed here so the separation between “already launched” and “still to come” is visible.</p>
-    <div class="table-wrap"><table class="board peers" id="peerTable"></table></div>
-  </section>
-
-  <footer>
-    <p id="footNote"></p>
-  </footer>
-</main>
-
-<aside class="drawer" id="drawer" aria-hidden="true">
-  <button class="close" id="drawerClose" type="button" aria-label="Close detail">×</button>
-  <div id="drawerBody"></div>
-</aside>
-<div class="scrim" id="scrim"></div>
-
-<script src="../data.js"></script>
-<script src="app.js"></script>
+      <div id="categoryChips" class="chips" aria-label="Quick category filters, with whole-board counts"></div>
+      <div class="controls">
+        <label class="ctl search"><span>Find a protocol</span><input id="q" type="search" placeholder="Name or slug"></label>
+        <label class="ctl"><span>Category</span><select id="cat"></select></label>
+        <label class="ctl"><span>Chain</span><select id="chain"></select></label>
+        <label class="ctl"><span>Evidence</span><select id="grade"><option value="">All grades</option><option value="A">A · Strong</option><option value="B">B · Partial</option><option value="C">C · Thin</option></select></label>
+        <label class="ctl"><span>Sort by</span><select id="sort"><option value="rank">Implied value ↓</option><option value="tvl">TVL ↓</option><option value="growth">7-day growth ↓</option><option value="age">Tracked age ↓</option><option value="evidence">Evidence A–C</option></select></label>
+        <label class="toggle"><input id="wl" type="checkbox"> Watchlist only</label>
+        <button id="reset" class="reset" type="button">Reset</button>
+      </div>
+      <div class="board-meta"><p id="activeNote" aria-live="polite"></p><span>Value bars vs. global #1 · Select a protocol for details</span></div>
+      <div class="table-wrap" id="boardScroll" tabindex="0" role="region" aria-label="Scrollable ranked protocols">
+        <table class="board">
+          <thead><tr><th scope="col">Rank</th><th scope="col">Protocol</th><th scope="col">Category</th><th scope="col">TVL</th><th scope="col">Implied value</th><th scope="col">7-day TVL</th><th scope="col">Evidence</th></tr></thead>
+          <tbody id="boardBody"></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="panel secondary" id="model" aria-labelledby="modelTitle">
+      <p class="eyebrow">02 / VALUATION AUDIT</p><h2 id="modelTitle">How the value is modeled</h2>
+      <p class="formula">TVL × shrunk peer multiple × growth × maturity × growth–age interaction × reach</p>
+      <div class="audit-grid">
+        <div>
+          <h3>Peer calibration</h3>
+          <p id="multNote"></p>
+          <p>Each board category contributes weight <b>w = n / (n + 4)</b> with <b>n</b> eligible same-category peers. Bound its raw median to [overall ÷ 8, overall × 8], then use <b>overall × (bounded ÷ overall)<sup>w</sup></b>, clamped to 0.05×–3.00×. With no peers, use the overall median (weight 0). Mixing in log space tempers proportional extremes in either direction.</p>
+          <div class="table-wrap audit-table" tabindex="0" role="region" aria-label="Scrollable category multiples"><table id="multTable"></table></div>
+        </div>
+        <div>
+          <h3>Growth, age and reach</h3>
+          <dl class="definitions">
+            <dt>Growth (G)</dt><dd>For 7-day TVL change <var>x</var> in percentage points: <code>1 + 0.60x/(75+x)</code> if x ≥ 0; <code>1 + 0.32x/(30−x)</code> otherwise. Missing → 1. Gains approach 1.60× without a hard cap on the input.</dd>
+            <dt>Maturity (M)</dt><dd>From days tracked <var>d</var>, age signal <var>s</var> is <code>1 − exp(−d/730.5)</code>. M = <code>0.85 + 0.30s</code>. Missing date → M = 1, s = 0. Tracking age is a proxy, not verified uptime.</dd>
+            <dt>Growth–age interaction (I)</dt><dd><code>1 + 0.20 × max(G−1, 0) × s</code>. Positive moves get extra credit on an older listing. A single week cannot prove sustained growth.</dd>
+            <dt>Reach (R)</dt><dd>+2% per additional distinct listed chain, capped at +10%. Fix multipliers to 12 decimal places, then round the product to dollars with a $1 minimum.</dd>
+            <dt>Evidence, not a probability</dt><dd>A: ≥5 eligible peers and both growth/date present. B: ≥2 peers with both fields, or ≥5 peers with one field. C: all else. Grade does not change the rank.</dd>
+          </dl>
+          <p class="disclaimer">Scope: no Gecko ID or symbol recorded, at least $5M TVL, excluding modeled wrapped/staked/bridged and similar token products. The house watchlist is a separate flag. A missing token record is not proof of absence. No launch, airdrop or eligibility is promised.</p>
+        </div>
+      </div>
+    </section>
+    <section class="panel secondary" id="launched" aria-labelledby="launchTitle">
+      <p class="eyebrow">03 / SEPARATE FROM THE RANKINGS</p><h2 id="launchTitle">Already launched</h2>
+      <p id="peerNote"></p>
+      <div class="table-wrap audit-table" tabindex="0" role="region" aria-label="Scrollable tokenized peers"><table id="peerTable"></table></div>
+    </section>
+    <footer><span>FIELDNOTES / TOKEN LAUNCH RADAR</span><span id="footNote"></span></footer>
+  </main>
+  <dialog id="drawer" aria-labelledby="detailTitle">
+    <button class="close" id="drawerClose" type="button" autofocus>Close <span aria-hidden="true">×</span></button>
+    <div id="drawerBody"></div>
+  </dialog>
+  <script src="../data.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>
