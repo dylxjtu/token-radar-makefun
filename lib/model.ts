@@ -1,17 +1,8 @@
-// Token launch radar model.
-//
-// Reads the sealed DefiLlama snapshot and derives, for every protocol that
-// records no token, an implied launch value from the snapshot's own figures:
-//
-//   implied = TVL x category multiple x growth factor x maturity factor x reach factor
-//
-// The category multiple is the median market-cap/TVL ratio of the tokenized
-// protocols in the same category inside this snapshot (overall median when a
-// category has fewer than three tokenized peers), clamped to [0.05, 3.0].
-// Growth uses the 7-day TVL change, maturity uses how long DefiLlama has
-// tracked the protocol with no token recorded, and reach rewards multi-chain
-// presence. Nothing is a hardcoded name list: every number below is computed
-// from the snapshot at run time.
+import { farmPlan } from "./farm.ts";
+
+// Token Launch Radar: snapshot-only scoring and conditional usage schedules.
+// Value = TVL × shrunk peer multiple × growth × maturity × interaction × reach.
+// Multipliers are fixed to 12 decimal places before the final dollar rounding.
 
 export interface Protocol {
   slug: string;
@@ -46,7 +37,9 @@ export interface BoardRow {
   chains: string[];
   age_days: number | null;
   multiple: number;
-  multiple_source: string;
+  evidence: 'A' | 'B' | 'C';
+  tier: 'watchlist' | 'above floor' | 'below floor';
+  interaction_factor: number;
   growth_factor: number;
   maturity_factor: number;
   reach_factor: number;
@@ -56,12 +49,15 @@ export interface BoardRow {
   why: string;
   farm_cost: string;
   farm_time: string;
+  farm_fees: string;
 }
 
 export interface MultipleRow {
   category: string;
   peers: number;
   median: number | null;
+  bounded_median: number | null;
+  weight: number;
   used: number;
 }
 
@@ -91,7 +87,8 @@ export interface RadarData {
 }
 
 const MIN_TVL = 5_000_000;
-const MIN_PEERS = 3;
+const PRIOR_PEERS = 4;
+const PEER_RANGE = 8;
 const MULTIPLE_MIN = 0.05;
 const MULTIPLE_MAX = 3.0;
 
@@ -143,8 +140,14 @@ function clamp(x: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, x));
 }
 
-function round3(x: number): number {
-  return Math.round(x * 1000) / 1000;
+// exp/pow can differ by an ulp across V8 versions. A 12-place grid is
+// negligible at snapshot scale and makes the published inputs portable.
+function factorPrecision(x: number): number {
+  return Number(x.toFixed(12));
+}
+
+function hasPeerRatio(p: Protocol): boolean {
+  return !recordsNoToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0;
 }
 
 /** Peer mcap/TVL multiples per category, derived from tokenized protocols. */
@@ -152,15 +155,15 @@ function categoryMultiples(protocols: Protocol[]): { table: MultipleRow[]; overa
   const ratiosByCategory = new Map<string, number[]>();
   const all: number[] = [];
   for (const p of protocols) {
-    if (p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd <= 0) continue;
-    const ratio = p.mcap_usd / p.tvl_usd;
+    if (!hasPeerRatio(p)) continue;
+    const ratio = p.mcap_usd! / p.tvl_usd;
     all.push(ratio);
     const cat = p.category ?? 'Uncategorized';
     const list = ratiosByCategory.get(cat) ?? [];
     list.push(ratio);
     ratiosByCategory.set(cat, list);
   }
-  const overall = clamp(median(all), MULTIPLE_MIN, MULTIPLE_MAX);
+  const overall = all.length ? median(all) : 1;
   const categories = new Set<string>();
   for (const p of protocols) categories.add(p.category ?? 'Uncategorized');
   const table: MultipleRow[] = [];
@@ -171,33 +174,41 @@ function categoryMultiples(protocols: Protocol[]): { table: MultipleRow[]; overa
   for (const cat of sortedCategories) {
     const ratios = ratiosByCategory.get(cat) ?? [];
     const med = ratios.length > 0 ? median(ratios) : null;
-    const used = ratios.length >= MIN_PEERS && med !== null ? clamp(med, MULTIPLE_MIN, MULTIPLE_MAX) : overall;
-    const row: MultipleRow = { category: cat, peers: ratios.length, median: med === null ? null : round3(med), used: round3(used) };
+    // Bound the local signal relative to the prior before blending so a lone
+    // very high ratio cannot dominate. Geometric shrinkage treats 2× and ½× symmetrically.
+    const weight = ratios.length / (ratios.length + PRIOR_PEERS);
+    const bounded = med === null ? null : clamp(med, overall / PEER_RANGE, overall * PEER_RANGE);
+    const used = factorPrecision(clamp(overall * ((bounded ?? overall) / overall) ** weight, MULTIPLE_MIN, MULTIPLE_MAX));
+    const row: MultipleRow = { category: cat, peers: ratios.length, median: med, bounded_median: bounded, weight, used };
     table.push(row);
     byCategory.set(cat, row);
   }
-  return { table, overall: round3(overall), byCategory };
+  return { table, overall, byCategory };
 }
 
-/** 7-day growth factor: +20% on the week lifts value by a tenth. */
-function growthFactor(change7d: number | null): number {
-  if (change7d === null) return 1;
-  return round3(1 + clamp(change7d, -30, 60) / 200);
+/** Monotone, smoothly saturating TVL move; missing growth is neutral. */
+function growthFactor(change: number | null): number {
+  if (change === null) return 1;
+  return change >= 0 ? 1 + 0.60 * change / (75 + change) : 1 + 0.32 * change / (30 - change);
 }
 
-/** Maturity factor: demand proven over years of tokenless operation. */
-function maturityFactor(listedAt: string | null, asOf: string): { factor: number; ageDays: number | null } {
-  if (listedAt === null) return { factor: 1, ageDays: null };
-  const ageMs = Date.parse(asOf) - Date.parse(listedAt);
-  if (!Number.isFinite(ageMs) || ageMs < 0) return { factor: 1, ageDays: null };
+/** Age is time tracked, not verified uptime or time since inception. */
+function maturityFactor(listedAt: string | null, asOf: string): { factor: number; ageDays: number | null; signal: number } {
+  const ageMs = listedAt === null ? NaN : Date.parse(asOf) - Date.parse(listedAt);
+  if (!Number.isFinite(ageMs) || ageMs < 0) return { factor: 1, ageDays: null, signal: 0 };
   const ageDays = Math.floor(ageMs / 86_400_000);
-  const years = ageDays / 365.25;
-  return { factor: round3(0.85 + 0.3 * (1 - Math.exp(-years / 2))), ageDays };
+  const signal = 1 - Math.exp(-ageDays / (2 * 365.25));
+  return { factor: 0.85 + 0.30 * signal, ageDays, signal };
 }
 
-/** Reach factor: +2% per extra chain, capped at +10%. */
 function reachFactor(chains: string[]): number {
-  return round3(1 + 0.02 * Math.min(Math.max(chains.length - 1, 0), 5));
+  return 1 + 0.02 * clamp(new Set(chains).size - 1, 0, 5);
+}
+
+function evidenceGrade(peers: number, completeness: number): BoardRow['evidence'] {
+  if (peers >= 5 && completeness === 2) return 'A';
+  if ((peers >= 2 && completeness === 2) || (peers >= 5 && completeness === 1)) return 'B';
+  return 'C';
 }
 
 function money(usd: number): string {
@@ -207,127 +218,11 @@ function money(usd: number): string {
   return `$${usd}`;
 }
 
-/** Capital band and weekly effort scaled to the protocol's size. */
-function farmScale(tvl: number): { capital: string; stake: string; minutes: string; horizon: string } {
-  if (tvl >= 500_000_000) return { capital: '$1,000-$3,000', stake: '$500-$1,500', minutes: '30-45 minutes a week', horizon: '10-12 weeks' };
-  if (tvl >= 100_000_000) return { capital: '$500-$1,500', stake: '$250-$750', minutes: '25-40 minutes a week', horizon: '8-12 weeks' };
-  if (tvl >= 25_000_000) return { capital: '$250-$750', stake: '$100-$400', minutes: '20-30 minutes a week', horizon: '8-10 weeks' };
-  return { capital: '$100-$300', stake: '$50-$150', minutes: '15-25 minutes a week', horizon: '6-10 weeks' };
-}
-
-/** Category playbooks: concrete actions, each with amount, cadence and purpose. */
-function playbook(category: string, p: Protocol, s: ReturnType<typeof farmScale>): string[] {
-  const chain = p.chains[0] ?? 'its main chain';
-  const chain2 = p.chains[1] ?? chain;
-  const cat = category.toLowerCase();
-  if (cat.includes('dex') || cat.includes('swap')) {
-    return [
-      `Week 1: swap ${s.stake} across the two deepest pools on ${chain} in 3-5 trades; early swap history is the cheapest activity signal a DEX can record.`,
-      `Add ${s.stake} of liquidity to a core pair and keep it in for the full ${s.horizon}; LP tenure usually counts more than LP size.`,
-      `Swap once a week (${s.minutes} total) and route one trade a month through ${chain2} so the wallet reads as a multi-chain user, not a one-off.`,
-      `If the DEX runs points, quests or a testnet, finish the weekly quests and keep the streak unbroken; streaks are hard to fake late.`,
-      `Join governance or community votes when they open and leave one substantive comment; visible users are cheaper to reward than silent wallets.`,
-    ];
-  }
-  if (cat.includes('lending') || cat.includes('cdp')) {
-    return [
-      `Week 1: supply ${s.stake} of a major asset on ${chain} and leave it supplied; a standing supply position is the base signal for a lender.`,
-      `Borrow a small amount (under 40% loan-to-value) against it, hold 3-5 days, then repay; repeat the cycle monthly to show real borrower activity.`,
-      `Add a second supplied asset or a position on ${chain2} within the first month so the account is not single-market.`,
-      `Keep the position open through the full ${s.horizon} and top up after any liquidation-risk warning instead of withdrawing.`,
-      `Follow the risk/governance forum and vote when proposals open; lenders reward wallets that stayed through a full market cycle.`,
-    ];
-  }
-  if (cat.includes('yield') || cat.includes('vault') || cat.includes('allocator') || cat.includes('curator') || cat.includes('farming')) {
-    return [
-      `Week 1: deposit ${s.stake} into the flagship vault on ${chain} and enable auto-compounding if offered; vault tenure is the metric curators can see.`,
-      `Leave the deposit untouched for at least 4 weeks, then add a second tranche; two deposits separated in time read as conviction, not farming.`,
-      `Spread a smaller deposit to a second strategy or to ${chain2} so the wallet shows breadth across the product line.`,
-      `Reinvest harvested rewards back into the vault monthly instead of withdrawing them; compounding wallets are the cheapest to keep.`,
-      `Track epoch or season deadlines in the app and stay deposited across at least two of them (${s.horizon} total).`,
-    ];
-  }
-  if (cat.includes('derivative') || cat.includes('perp') || cat.includes('options') || cat.includes('basis')) {
-    return [
-      `Week 1: deposit ${s.stake} of margin on ${chain} and place small maker limit orders near mid-price; maker volume is usually weighted above taker volume.`,
-      `Trade 2-3 sessions a week with modest size, aiming for steady weekly volume rather than one large day; consistency is what volume tiers measure.`,
-      `Hold at least one position overnight each week and avoid closing everything to zero; open-interest history separates traders from tourists.`,
-      `If the venue runs a points season, reach the first volume tier early and defend it weekly (${s.minutes}).`,
-      `Keep margin topped up through volatile weeks instead of withdrawing; surviving a drawdown is a strong loyalty signal.`,
-    ];
-  }
-  if (cat.includes('restaking') || cat.includes('staking')) {
-    return [
-      `Week 1: stake ${s.stake} through the protocol on ${chain} and choose an operator with a long uptime record; operator choice is visible on-chain.`,
-      `Delegate to a second operator or restake a second asset within the first month to show breadth.`,
-      `Hold through at least two reward epochs (${s.horizon}); unstaking early resets most tenure-based scoring.`,
-      `Claim and restake rewards monthly rather than selling them; compounding restakers are the cohort protocols design launches for.`,
-      `Vote in operator or governance polls when they appear; governance participation is a cheap, durable signal.`,
-    ];
-  }
-  if (cat.includes('bridge') || cat.includes('cross chain')) {
-    return [
-      `Week 1: bridge ${s.stake} from ${chain} to ${chain2} and back on a different day; two-way volume counts more than a single crossing.`,
-      `Repeat a monthly round trip with varied amounts and at least three destination chains over ${s.horizon}.`,
-      `Use the bridge's own interface, not an aggregator, so the volume is attributed to your wallet by the protocol itself.`,
-      `Keep total bridged volume in the ${s.capital} range rather than one large transfer; repeat users are weighted above whales in most retroactive schemes.`,
-      `Save transaction hashes and check the protocol's explorer page monthly to confirm your wallet's history is accumulating.`,
-    ];
-  }
-  if (cat.includes('prediction')) {
-    return [
-      `Week 1: fund ${s.stake} and take small positions in 3-5 different markets on ${chain}; breadth across markets beats one large bet.`,
-      `Trade weekly, including at least one position you hold to resolution; resolved positions prove you are a user, not a passer-by.`,
-      `Provide liquidity in one active market for at least two weeks if the venue allows it; liquidity providers are a distinct reward cohort.`,
-      `Keep a public profile or username claimed if the platform offers one, and stay active across ${s.horizon}.`,
-      `Avoid wash-trading or self-matching; venues exclude manipulated volume from any reward calculation.`,
-    ];
-  }
-  if (cat.includes('rwa')) {
-    return [
-      `Week 1: complete any KYC or allowlist step the protocol requires, then deposit ${s.stake} into its flagship product on ${chain}.`,
-      `Hold the position through at least two distribution or reporting cycles (${s.horizon}); RWA rewards, if any, track holding duration.`,
-      `Add a second product or a position on ${chain2} so the wallet is not single-asset.`,
-      `Reinvest distributions instead of withdrawing them, and keep records of each cycle for your own accounting.`,
-      `Follow issuer updates and vote in any holder consultations; RWA protocols reward identifiable long-term holders.`,
-    ];
-  }
-  if (cat.includes('launchpad') || cat.includes('nft') || cat.includes('marketplace')) {
-    return [
-      `Week 1: connect a wallet on ${chain}, complete the profile or verification steps, and make one real transaction of ${s.stake}.`,
-      `Take part in at least one sale, mint or listing cycle per month over ${s.horizon}; participation history is the asset being built.`,
-      `Keep a small balance idle in the wallet between events so you can act in the first hour of new drops.`,
-      `Avoid flipping everything immediately; holding one position to the end of a cycle marks you as a user rather than a bot.`,
-      `Join the community channels and complete official quests when they run; quest streaks are cheap to keep and hard to backfill.`,
-    ];
-  }
-  return [
-    `Week 1: use the core product on ${chain} with ${s.stake} in a real transaction, not a test amount; first-use depth is the base signal.`,
-    `Repeat the core action weekly (${s.minutes}) and vary amounts slightly so the history reads as genuine use.`,
-    `Add a second product surface or a position on ${chain2} within the first month to show breadth.`,
-    `Stay active across the full ${s.horizon} and through any points season or epoch boundary the protocol announces.`,
-    `Join governance or community discussions and complete official quests when they run; visible, persistent users are the cheapest cohort to reward.`,
-  ];
-}
-
-/** A full farm plan: playbook steps plus setup, budget and risk lines. */
-function farmPlan(p: Protocol, category: string): { steps: string[]; cost: string; time: string } {
-  const s = farmScale(p.tvl_usd);
-  const chain = p.chains[0] ?? 'its main chain';
-  const steps = [
-    `Set up a dedicated wallet, fund it with ${s.capital} of working capital on ${chain}, and keep gas topped up; a clean wallet makes your activity easy to attribute.`,
-    ...playbook(category, p, s),
-    `Budget check: total working capital ${s.capital}, gas roughly $5-$30 across the plan depending on chain fees, ${s.minutes}, horizon ${s.horizon}.`,
-    `Risk: ${p.name} records no token on DefiLlama today, and no launch or airdrop is promised; smart-contract and market risk apply, so never farm with funds you cannot afford to lock or lose.`,
-  ];
-  return { steps, cost: s.capital, time: `${s.minutes}, ${s.horizon}` };
-}
-
 /** One or two sentences on why this protocol ranks where it does. */
 function whyLine(p: Protocol, category: string, categoryRank: number, categorySize: number, multiple: number, implied: number): string {
-  const sizeWord = categoryRank === 1 ? `Largest tokenless ${category} protocol on the board` : `Tokenless ${category} protocol, #${categoryRank} of ${categorySize} in its category by TVL`;
+  const sizeWord = categoryRank === 1 ? `Largest ${category} protocol by TVL on the board` : `${category} protocol, #${categoryRank} of ${categorySize} in its category by TVL`;
   const growth = p.change_7d === null ? 'with no 7-day change reported' : `with TVL ${p.change_7d >= 0 ? 'up' : 'down'} ${Math.abs(p.change_7d).toFixed(1)}% on the week`;
-  return `${sizeWord}: ${money(p.tvl_usd)} TVL ${growth}, valued at the ${multiple.toFixed(2)}x peer multiple for an implied ${money(implied)}.`;
+  return `${sizeWord}: ${money(p.tvl_usd)} TVL ${growth}, using a ${multiple.toFixed(3)}× shrunk peer multiple for an implied ${money(implied)}.`;
 }
 
 /** Build the ranked board and every figure the dashboard shows. */
@@ -354,23 +249,25 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const scored = candidates.map((p) => {
     const category = p.category ?? 'Uncategorized';
     const mult = byCategory.get(category)!;
-    const growth = growthFactor(p.change_7d);
-    const maturity = maturityFactor(p.listed_at, snapshot.as_of);
-    const reach = reachFactor(p.chains);
-    const implied = Math.max(1, Math.round(p.tvl_usd * mult.used * growth * maturity.factor * reach));
-    return { p, category, mult, growth, maturity, reach, implied };
+    const rawGrowth = growthFactor(p.change_7d);
+    const growth = factorPrecision(rawGrowth);
+    const { factor, ageDays, signal } = maturityFactor(p.listed_at, snapshot.as_of);
+    const maturity = factorPrecision(factor);
+    const reach = factorPrecision(reachFactor(p.chains));
+    const interaction = factorPrecision(1 + 0.20 * Math.max(rawGrowth - 1, 0) * signal);
+    const implied = Math.max(1, Math.round(p.tvl_usd * mult.used * growth * maturity * interaction * reach));
+    const evidence = evidenceGrade(mult.peers, Number(p.change_7d !== null) + Number(ageDays !== null));
+    return { p, category, mult, growth, maturity, ageDays, reach, interaction, implied, evidence };
   });
 
   scored.sort((a, b) => b.implied - a.implied || b.p.tvl_usd - a.p.tvl_usd || a.p.slug.localeCompare(b.p.slug));
 
   const board: BoardRow[] = [];
-  let previous = Number.POSITIVE_INFINITY;
   scored.forEach((s, index) => {
-    // Values are sorted descending already; this guard only ever caps a
-    // rounding artifact so the board can never rise with rank.
-    const value = Math.min(s.implied, previous);
-    previous = value;
-    const plan = farmPlan(s.p, s.category);
+    const value = s.implied;
+    const listed = watchlist.has(s.p.slug);
+    const tier = listed ? 'watchlist' : s.p.tvl_usd >= snapshot.floor_usd ? 'above floor' : 'below floor';
+    const plan = farmPlan(s.p, s.category, tier);
     board.push({
       slug: s.p.slug,
       name: s.p.name,
@@ -381,33 +278,35 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       change_7d: s.p.change_7d,
       category: s.category,
       chains: s.p.chains,
-      age_days: s.maturity.ageDays,
+      age_days: s.ageDays,
       multiple: s.mult.used,
-      multiple_source: s.mult.peers >= MIN_PEERS ? `median of ${s.mult.peers} tokenized ${s.category} peers` : `overall median (${s.mult.peers} tokenized peer${s.mult.peers === 1 ? '' : 's'} in category)`,
+      evidence: s.evidence,
+      tier,
+      interaction_factor: s.interaction,
       growth_factor: s.growth,
-      maturity_factor: s.maturity.factor,
+      maturity_factor: s.maturity,
       reach_factor: s.reach,
-      watchlist: watchlist.has(s.p.slug),
+      watchlist: listed,
       category_rank: categoryRanks.get(s.p.slug) ?? 0,
       category_size: categorySizes.get(s.category) ?? 0,
       why: whyLine(s.p, s.category, categoryRanks.get(s.p.slug) ?? 0, categorySizes.get(s.category) ?? 0, s.mult.used, value),
       farm_cost: plan.cost,
       farm_time: plan.time,
+      farm_fees: plan.fees,
     });
   });
 
   const peers: PeerRow[] = snapshot.protocols
-    .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
+    .filter(hasPeerRatio)
     .map((p) => ({
       slug: p.slug,
       name: p.name,
       category: p.category ?? 'Uncategorized',
       tvl_usd: p.tvl_usd,
       mcap_usd: p.mcap_usd!,
-      ratio: round3(p.mcap_usd! / p.tvl_usd),
+      ratio: p.mcap_usd! / p.tvl_usd,
     }))
-    .sort((a, b) => b.mcap_usd - a.mcap_usd)
-    .slice(0, 24);
+    .sort((a, b) => b.mcap_usd - a.mcap_usd || a.slug.localeCompare(b.slug));
 
   const radar: RadarData = {
     as_of: snapshot.as_of,
