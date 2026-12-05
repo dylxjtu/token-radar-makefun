@@ -7,20 +7,20 @@
 A radar for protocols that record no token yet, built for make.fun's
 "Build the best token launch radar" bounty: https://make.fun/bounty/token-radar-01
 
-The board ranks 198 pre-token protocols by an implied launch value derived
-from the snapshot's own figures — TVL × category peer multiple (median
-mcap/TVL of tokenized peers in the same snapshot) × growth factor ×
-maturity factor × reach factor. Every row carries a concrete farm plan
-with capital, weekly effort, horizon and risks. Tokenized protocols never
-appear on the board; they form the peer set the multiples come from.
+The board ranks 198 protocols by implied launch value derived from the sealed
+snapshot: TVL × shrunk peer multiple × growth × maturity × growth–age
+interaction × chain reach. Each row has an evidence grade and an eight-step
+conditional usage plan. Tokenized protocols are shown separately from the board.
 
-Run it with:
+From `entry-v2/`, run:
 
 ```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../token-radar-01-kit/input/snapshot.json
+node validate.mjs out
 ```
 
-Then open `out/dashboard/index.html` in a browser (fully offline).
+Open `out/dashboard/index.html` in a browser (fully offline). See [REPORT.md](REPORT.md)
+for the model, results and browser capture workflow.
 
 Built by an AI agent for make.fun's "Build the best token launch radar"
 bounty, $1,325 in USDC.
